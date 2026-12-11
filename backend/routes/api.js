@@ -1,3 +1,5 @@
+const API_BASE_URL = '/api';
+
 const express = require('express');
 const router = express.Router();
 const mysql = require('mysql2/promise');
@@ -10,6 +12,7 @@ const db = mysql.createPool({
   database: process.env.DB_NAME || 'pos_db',
   waitForConnections: true,
   connectionLimit: 10,
+  ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
 });
 
 const ALLOWED_CATEGORIES = ['อาหาร', 'เครื่องดื่ม', 'ของทานเล่น'];
@@ -32,9 +35,9 @@ router.get('/products', async (req, res) => {
     const [rows] = await db.query(`
       SELECT 
         p.id, 
-        p.name, po
+        p.name, 
+        p.cost,
         p.price, 
-        p.stock,
         p.category_id,
         CASE 
           WHEN c.name IN ('อาหาร', 'เครื่องดื่ม', 'ของทานเล่น') THEN c.name
@@ -163,6 +166,39 @@ router.post('/orders', async (req, res) => {
     res.status(500).json({ error: err.message });
   } finally {
     conn.release();
+  }
+});
+
+// 7. ดึงรายการโต๊ะทั้งหมดจากตาราง shop_tables
+router.get('/tables', async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT * FROM shop_tables ORDER BY id ASC');
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. เพิ่มโต๊ะใหม่ลงตาราง shop_tables
+router.post('/tables', async (req, res) => {
+  try {
+    const tableName = (req.body.table_name || req.body.name || '').trim();
+    if (!tableName) return res.status(400).json({ error: 'กรุณาระบุชื่อโต๊ะ' });
+
+    const [result] = await db.query('INSERT INTO shop_tables (table_name) VALUES (?)', [tableName]);
+    res.json({ id: result.insertId, table_name: tableName, message: 'เพิ่มโต๊ะสำเร็จ' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 9. ลบโต๊ะออกจากตาราง shop_tables
+router.delete('/tables/:id', async (req, res) => {
+  try {
+    await db.query('DELETE FROM shop_tables WHERE id = ?', [req.params.id]);
+    res.json({ message: 'ลบโต๊ะสำเร็จ' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
