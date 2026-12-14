@@ -13,9 +13,39 @@ export default function ReportTab({ orders, onRefresh }) {
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth());
   const [selectedBill, setSelectedBill] = useState(null);
   const [showSummaryBill, setShowSummaryBill] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
 
   const formatCurrency = (num) =>
     '฿' + Number(num || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const handleDeleteOrder = async (order) => {
+    const billCode = order.order_number || `INV-${order.id}`;
+    const isConfirmed = window.confirm(
+      `ยืนยันการลบบิลเลขที่ ${billCode} ยอดเงิน ${formatCurrency(order.total_price)} ใช่หรือไม่?\n(หากลบแล้วจะไม่สามารถกู้คืนข้อมูลได้)`
+    );
+    if (!isConfirmed) return;
+
+    setDeletingId(order.id);
+    try {
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || errData.message || 'ลบบิลไม่สำเร็จ');
+      }
+      if (selectedBill?.id === order.id) {
+        setSelectedBill(null);
+      }
+      if (onRefresh) {
+        await onRefresh();
+      }
+    } catch (err) {
+      alert('เกิดข้อผิดพลาดในการลบบิล: ' + err.message);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const availableYears = Array.from(
     new Set([
@@ -334,13 +364,24 @@ export default function ReportTab({ orders, onRefresh }) {
                           {o.table_label || 'ซื้อหน้าร้าน'}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedBill(o)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
-                      >
-                        ดูบิล
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBill(o)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
+                        >
+                          ดูบิล
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deletingId === o.id}
+                          onClick={() => handleDeleteOrder(o)}
+                          className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold disabled:opacity-50 flex items-center gap-1"
+                        >
+                          <Icon name="trash-2" className="w-3.5 h-3.5" />
+                          <span>{deletingId === o.id ? '...' : 'ลบ'}</span>
+                        </button>
+                      </div>
                     </div>
                     <p className="text-xs text-slate-500 line-clamp-1">{summary}</p>
                     <div className="flex items-center justify-between text-xs pt-1">
@@ -368,7 +409,7 @@ export default function ReportTab({ orders, onRefresh }) {
                   <th className="py-3.5 px-4 text-right">ยอดขาย</th>
                   <th className="py-3.5 px-4 text-right">ต้นทุน</th>
                   <th className="py-3.5 px-4 text-right">กำไรสุทธิ</th>
-                  <th className="py-3.5 px-5 text-center">ดูรายละเอียด</th>
+                  <th className="py-3.5 px-5 text-center">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -397,13 +438,25 @@ export default function ReportTab({ orders, onRefresh }) {
                         <td className="py-3.5 px-4 text-right text-slate-500">{formatCurrency(o.total_cost)}</td>
                         <td className="py-3.5 px-4 text-right font-bold text-emerald-600">+{formatCurrency(o.net_profit)}</td>
                         <td className="py-3.5 px-5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedBill(o)}
-                            className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
-                          >
-                            ดูบิล
-                          </button>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedBill(o)}
+                              className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold"
+                            >
+                              ดูบิล
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === o.id}
+                              onClick={() => handleDeleteOrder(o)}
+                              title="ลบบิลนี้"
+                              className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-semibold disabled:opacity-50 flex items-center gap-1 transition-colors"
+                            >
+                              <Icon name="trash-2" className="w-3.5 h-3.5" />
+                              <span>{deletingId === o.id ? '...' : 'ลบ'}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -521,7 +574,7 @@ export default function ReportTab({ orders, onRefresh }) {
         </div>
       )}
 
-      {/* MODAL 2: ดูรายละเอียดบิลรายออเดอร์ + พิมพ์ใบเสร็จย้อนหลัง */}
+      {/* MODAL 2: ดูรายละเอียดบิลรายออเดอร์ + พิมพ์ใบเสร็จย้อนหลัง + ลบบิล */}
       {selectedBill && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
           <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl overflow-hidden max-h-[95dvh] flex flex-col">
@@ -578,7 +631,16 @@ export default function ReportTab({ orders, onRefresh }) {
               </div>
             </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-100 flex gap-3">
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex gap-2.5">
+              <button
+                type="button"
+                disabled={deletingId === selectedBill.id}
+                onClick={() => handleDeleteOrder(selectedBill)}
+                className="px-4 py-2.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 font-semibold rounded-xl flex items-center justify-center gap-1.5 text-sm disabled:opacity-50"
+              >
+                <Icon name="trash-2" className="w-4 h-4" />
+                <span>{deletingId === selectedBill.id ? 'กำลังลบ...' : 'ลบบิล'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -590,9 +652,9 @@ export default function ReportTab({ orders, onRefresh }) {
               <button
                 type="button"
                 onClick={() => setSelectedBill(null)}
-                className="flex-1 py-2.5 bg-slate-800 text-white font-semibold rounded-xl text-sm"
+                className="px-5 py-2.5 bg-slate-800 text-white font-semibold rounded-xl text-sm"
               >
-                ปิดหน้าต่าง
+                ปิด
               </button>
             </div>
           </div>

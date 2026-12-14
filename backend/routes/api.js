@@ -1,5 +1,3 @@
-const API_BASE_URL = '/api';
-
 const express = require('express');
 const router = express.Router();
 const mysql = require('mysql2/promise');
@@ -54,6 +52,7 @@ router.get('/products', async (req, res) => {
     `);
     res.json(rows);
   } catch (err) {
+    console.error('GET /products error:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -71,6 +70,7 @@ router.post('/products', async (req, res) => {
 
     res.json({ id: result.insertId, message: 'เพิ่มสินค้าสำเร็จ' });
   } catch (err) {
+    console.error('POST /products error:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -89,6 +89,7 @@ router.put('/products/:id', async (req, res) => {
 
     res.json({ message: 'แก้ไขสินค้าสำเร็จ' });
   } catch (err) {
+    console.error('PUT /products error:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -99,6 +100,7 @@ router.delete('/products/:id', async (req, res) => {
     await db.query('UPDATE products SET is_active = 0 WHERE id = ?', [req.params.id]);
     res.json({ message: 'ลบสินค้าสำเร็จ' });
   } catch (err) {
+    console.error('DELETE /products error:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -109,12 +111,28 @@ router.get('/orders', async (req, res) => {
     const [orders] = await db.query('SELECT * FROM orders ORDER BY id DESC');
     const [items] = await db.query('SELECT * FROM order_items');
 
-    const result = orders.map((o) => ({
-      ...o,
-      items: items.filter((it) => it.order_id === o.id),
-    }));
+    const result = orders.map((o) => {
+      const orderItems = items
+        .filter((it) => it.order_id === o.id)
+        .map((it) => ({
+          ...it,
+          name: it.product_name,
+          qty: it.quantity,
+          price: it.unit_price,
+          cost: it.unit_cost,
+        }));
+
+      return {
+        ...o,
+        table_no: o.table_label || 'หน้าร้าน',
+        total_amount: o.total_price,
+        profit: o.net_profit,
+        items: orderItems,
+      };
+    });
     res.json(result);
   } catch (err) {
+    console.error('GET /orders error:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -124,19 +142,41 @@ router.post('/orders', async (req, res) => {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
-    const { table_no, payment_method, total_amount, total_cost, profit, received_amount, change_amount, items } = req.body;
+    const {
+      order_number,
+      order_type,
+      table_label,
+      table_no,
+      payment_method,
+      total_price,
+      total_amount,
+      total_cost,
+      net_profit,
+      profit,
+      items,
+    } = req.body;
+
+    const finalTableLabel = table_label || table_no || 'ซื้อหน้าร้าน';
+    const finalOrderType =
+      order_type || (finalTableLabel === 'หน้าร้าน' || finalTableLabel === 'ซื้อหน้าร้าน' ? 'takeaway' : 'dine_in');
+    const finalTotalPrice = Number(total_price ?? total_amount ?? 0);
+    const finalTotalCost = Number(total_cost ?? 0);
+    const finalNetProfit = Number(net_profit ?? profit ?? finalTotalPrice - finalTotalCost);
+    const finalOrderNumber = order_number || `INV-${Date.now()}`;
+    const validPaymentMethods = ['cash', 'qr_promptpay', 'transfer'];
+    const finalPayment = validPaymentMethods.includes(payment_method) ? payment_method : 'cash';
 
     const [orderRes] = await conn.query(
-      `INSERT INTO orders (table_no, payment_method, total_amount, total_cost, profit, received_amount, change_amount) 
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orders (order_number, order_type, table_label, payment_method, total_cost, total_price, net_profit, status) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'completed')`,
       [
-        table_no || 'หน้าร้าน',
-        payment_method || 'cash',
-        Number(total_amount || 0),
-        Number(total_cost || 0),
-        Number(profit || 0),
-        Number(received_amount || 0),
-        Number(change_amount || 0),
+        finalOrderNumber,
+        finalOrderType,
+        finalTableLabel,
+        finalPayment,
+        finalTotalCost,
+        finalTotalPrice,
+        finalNetProfit,
       ]
     );
 
@@ -144,42 +184,65 @@ router.post('/orders', async (req, res) => {
 
     if (Array.isArray(items) && items.length > 0) {
       for (const item of items) {
+        const qty = Number(item.qty || item.quantity || 1);
+        const unitPrice = Number(item.unit_price ?? item.price ?? 0);
+        const unitCost = Number(item.unit_cost ?? item.cost ?? 0);
+        const subtotal = Number(item.subtotal ?? unitPrice * qty);
+
         await conn.query(
-          `INSERT INTO order_items (order_id, product_id, product_name, quantity, price, cost) 
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO order_items (order_id, product_id, product_name, quantity, unit_cost, unit_price, subtotal) 
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
             orderId,
-            item.product_id || item.id,
-            item.name,
-            Number(item.qty || item.quantity || 1),
-            Number(item.price || 0),
-            Number(item.cost || 0),
+            item.product_id || item.id || null,
+            item.product_name || item.name || 'สินค้า',
+            qty,
+            unitCost,
+            unitPrice,
+            subtotal,
           ]
         );
       }
     }
 
     await conn.commit();
-    res.json({ id: orderId, message: 'บันทึกบิลขายสำเร็จ' });
+    res.json({ id: orderId, order_number: finalOrderNumber, message: 'บันทึกบิลขายสำเร็จ' });
   } catch (err) {
     await conn.rollback();
+    console.error('POST /orders error:', err);
     res.status(500).json({ error: err.message });
   } finally {
     conn.release();
   }
 });
 
-// 7. ดึงรายการโต๊ะทั้งหมดจากตาราง shop_tables
+// 7. ลบบิลแต่ละบิล (ลบ orders และลบ order_items ที่เชื่อมกัน)
+router.delete('/orders/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const [result] = await db.query('DELETE FROM orders WHERE id = ?', [id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: 'ไม่พบบิลที่ต้องการลบ' });
+    }
+    res.json({ success: true, message: 'ลบบิลเรียบร้อยแล้ว' });
+  } catch (err) {
+    console.error('DELETE /orders error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8. ดึงรายการโต๊ะทั้งหมดจากตาราง shop_tables
 router.get('/tables', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM shop_tables ORDER BY id ASC');
     res.json(rows);
   } catch (err) {
+    console.error('GET /tables error:', err);
     res.status(500).json({ error: err.message });
   }
 });
 
-// 8. เพิ่มโต๊ะใหม่ลงตาราง shop_tables
+// 9. เพิ่มโต๊ะใหม่ลงตาราง shop_tables
 router.post('/tables', async (req, res) => {
   try {
     const tableName = (req.body.table_name || req.body.name || '').trim();
@@ -188,16 +251,18 @@ router.post('/tables', async (req, res) => {
     const [result] = await db.query('INSERT INTO shop_tables (table_name) VALUES (?)', [tableName]);
     res.json({ id: result.insertId, table_name: tableName, message: 'เพิ่มโต๊ะสำเร็จ' });
   } catch (err) {
+    console.error('POST /tables error:', err);
     res.status(500).json({ error: err.message });
   }
 });
 
-// 9. ลบโต๊ะออกจากตาราง shop_tables
+// 10. ลบโต๊ะออกจากตาราง shop_tables
 router.delete('/tables/:id', async (req, res) => {
   try {
     await db.query('DELETE FROM shop_tables WHERE id = ?', [req.params.id]);
     res.json({ message: 'ลบโต๊ะสำเร็จ' });
   } catch (err) {
+    console.error('DELETE /tables error:', err);
     res.status(500).json({ error: err.message });
   }
 });
